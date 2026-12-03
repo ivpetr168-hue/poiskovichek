@@ -99,12 +99,7 @@ pub fn build_snippet(
     };
 
     // 3. Вычисляем безопасные границы окна по символам UTF-8
-    let start_byte = text[..match_start]
-        .char_indices()
-        .rev()
-        .nth(before.saturating_sub(1))
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
+    let start_byte = snippet_start(text, match_start, before);
 
     let end_byte = text[match_end..]
         .char_indices()
@@ -159,6 +154,19 @@ pub fn build_snippet(
     }
 
     Snippet { segments }
+}
+
+fn snippet_start(text: &str, match_start: usize, before: usize) -> usize {
+    if before == 0 {
+        return match_start;
+    }
+
+    text[..match_start]
+        .char_indices()
+        .rev()
+        .nth(before - 1)
+        .map(|(idx, _)| idx)
+        .unwrap_or(0)
 }
 
 #[inline]
@@ -395,12 +403,7 @@ fn build_snippet_from_window(
     before: usize,
     after: usize,
 ) -> Snippet {
-    let start_byte = window[..match_start]
-        .char_indices()
-        .rev()
-        .nth(before.saturating_sub(1))
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
+    let start_byte = snippet_start(window, match_start, before);
 
     let end_byte = window[match_end..]
         .char_indices()
@@ -466,4 +469,36 @@ pub fn make_snippet(
 ) -> Result<String, std::io::Error> {
     let snippet = build_snippet_compressed(compressed, query, morph, 140, 300, prefer_phrase)?;
     Ok(snippet.to_marked_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::parse_query;
+
+    #[test]
+    fn zero_left_context_starts_at_the_match_in_both_paths() {
+        let text = "🙂—арктические льды юга";
+        let query = parse_query("арктические льды", None, false);
+        let compressed = zstd::stream::encode_all(text.as_bytes(), 0).unwrap();
+        let plain = build_snippet(text, &query, None, 0, 0, true);
+        let packed = build_snippet_compressed(&compressed, &query, None, 0, 0, true).unwrap();
+        assert_eq!(plain.text(), "арктические льды");
+        assert_eq!(plain.to_marked_string(), "⟦арктические⟧ ⟦льды⟧");
+        assert_eq!(packed, plain);
+    }
+
+    #[test]
+    fn left_context_counts_unicode_characters_in_both_paths() {
+        let text = "🙂—лёд";
+        let query = parse_query("лёд", None, false);
+        let compressed = zstd::stream::encode_all(text.as_bytes(), 0).unwrap();
+        for (before, expected) in [(0, "лёд"), (1, "—лёд"), (2, text), (usize::MAX, text)] {
+            let plain = build_snippet(text, &query, None, before, 0, false);
+            let packed =
+                build_snippet_compressed(&compressed, &query, None, before, 0, false).unwrap();
+            assert_eq!(plain.text(), expected, "before={before}");
+            assert_eq!(packed, plain, "before={before}");
+        }
+    }
 }
